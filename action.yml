@@ -106,37 +106,33 @@ runs:
       run: |
         set -euo pipefail
 
-        if [ "$GOPLATER_VERSION" = "latest" ]; then
-          release_url="https://api.github.com/repos/CodeShellDev/goplater/releases/latest"
-        elif [ "$GOPLATER_VERSION" = "latest-prerelease" ]; then
-          release_url="https://api.github.com/repos/CodeShellDev/goplater/releases?per_page=1"
-        else
-          release_url=""
-        fi
+        if [[ "$GOPLATER_VERSION" == "latest" || "$GOPLATER_VERSION" == "latest-prerelease" ]]; then
+          include_pre=false
+          [[ "$GOPLATER_VERSION" == "latest-prerelease" ]] && include_pre=true
 
-        if [ -n "$release_url" ]; then
-          if [ "$GOPLATER_VERSION" = "latest" ]; then
-            GOPLATER_VERSION="$(
-              curl -fsSL \
-                -H "Authorization: Bearer $GH_TOKEN" \
-                -H "Accept: application/vnd.github+json" \
-                "$release_url" |
-              jq -r '.tag_name'
-            )"
-          else
-            GOPLATER_VERSION="$(
-              curl -fsSL \
-                -H "Authorization: Bearer $GH_TOKEN" \
-                -H "Accept: application/vnd.github+json" \
-                "$release_url" |
-              jq -r '.[0].tag_name'
-            )"
-          fi
+          GOPLATER_VERSION="$(
+            gh api --paginate --slurp "repos/CodeShellDev/goplater/releases" \
+            | jq -r --argjson pre "$include_pre" '
+                add
+                | map(select(.draft == false and (.prerelease == false or $pre)))
+                | sort_by(.published_at)
+                | last
+                | .tag_name // empty
+              '
+          )"
 
-          if [ -z "$GOPLATER_VERSION" ] || [ "$GOPLATER_VERSION" = "null" ]; then
+          if [[ -z "$GOPLATER_VERSION" ]]; then
             echo "Failed to determine the requested Goplater version" >&2
             exit 1
           fi
+        fi
+
+        # tags start with v
+        [[ "$GOPLATER_VERSION" == v* ]] || GOPLATER_VERSION="v$GOPLATER_VERSION"
+
+        if [[ ! "$GOPLATER_VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          echo "Invalid version: $GOPLATER_VERSION" >&2
+          exit 1
         fi
 
         case "$(uname -s)" in
@@ -172,7 +168,7 @@ runs:
         echo "Asset: ${asset}"
         echo "Download URL: ${url}"
 
-        curl -fL "$url" -o "$binary"
+        curl -fsSL --retry 3 --retry-all-errors "$url" -o "$binary"
         chmod +x "$binary"
 
         {
